@@ -24,37 +24,14 @@ jobs:
         env:
           VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
 
-      - name: Instalar cloudflared e proxy TCP->HTTP
+      - name: Instalar cloudflared
         run: |
           wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
           chmod +x cloudflared
 
-          cat > proxy.js <<'EOF'
-          const http = require('http');
-          const net = require('net');
-          const server = http.createServer((req, res) => {
-            res.writeHead(404); res.end('proxy ssh');
-          });
-          server.on('connect', (req, clientSocket, head) => {
-            const srv = net.connect(22, '127.0.0.1', () => {
-              clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-              if (head && head.length) srv.write(head);
-              srv.pipe(clientSocket);
-              clientSocket.pipe(srv);
-            });
-            srv.on('error', () => clientSocket.destroy());
-            clientSocket.on('error', () => srv.destroy());
-          });
-          server.listen(2222, '127.0.0.1', () => console.log('proxy on 2222'));
-          EOF
-
-          nohup node proxy.js > proxy.log 2>&1 &
-          sleep 2
-          cat proxy.log
-
-      - name: Subir Cloudflare Quick Tunnel
+      - name: Subir Cloudflare Quick Tunnel (SSH direto)
         run: |
-          nohup ./cloudflared tunnel --url http://127.0.0.1:2222 --no-autoupdate > cf.log 2>&1 &
+          nohup ./cloudflared tunnel --url ssh://127.0.0.1:22 --no-autoupdate > cf.log 2>&1 &
           sleep 12
           cat cf.log
 
@@ -71,12 +48,19 @@ jobs:
 
           echo "$HOST" > cf_host.txt
 
-      - name: Upload CF Host como Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: cfhost-${{ github.run_id }}
-          path: cf_host.txt
-          retention-days: 1
+          # Salva o host no Gist para o bot ler em tempo real
+          GIST_ID="${{ secrets.GIST_ID }}"
+          GIST_TOKEN="${{ secrets.GIST_TOKEN }}"
+          if [ -n "$GIST_ID" ] && [ -n "$GIST_TOKEN" ]; then
+            RUN_ID="${{ github.run_id }}"
+            curl -s -X PATCH "https://api.github.com/gists/${GIST_ID}" \
+              -H "Authorization: Bearer ${GIST_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -d "{\"files\":{\"${RUN_ID}.txt\":{\"content\":\"${HOST}\"}}}" > /dev/null
+            echo "Gist atualizado: ${RUN_ID}.txt = ${HOST}"
+          else
+            echo "GIST_ID ou GIST_TOKEN não configurados, pulando gist."
+          fi
 
       - name: Informacoes da VPS
         run: |
