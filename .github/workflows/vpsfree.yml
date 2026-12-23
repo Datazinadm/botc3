@@ -1,4 +1,4 @@
-name: VPS Root SSH Publica
+name: VPS Root SSH via Cloudflare Tunnel
 
 on:
   workflow_dispatch:
@@ -33,42 +33,35 @@ jobs:
         env:
           VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
 
-      - name: Instalar e subir bore
+      - name: Instalar cloudflared
         run: |
-          # Baixa binário do bore (release oficial)
-          wget -q https://github.com/ekzhang/bore/releases/download/v0.5.2/bore-v0.5.2-x86_64-unknown-linux-musl.tar.gz
-          tar xzf bore-v0.5.2-x86_64-unknown-linux-musl.tar.gz
-          chmod +x bore
+          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
+          chmod +x cloudflared
 
-          # Sobe o túnel TCP apontando para a porta 22 local
-          nohup ./bore local 22 --to bore.pub > tunnel.log 2>&1 &
-          sleep 10
-          cat tunnel.log
+      - name: Subir Cloudflare Quick Tunnel (SSH direto)
+        run: |
+          nohup ./cloudflared tunnel --url ssh://127.0.0.1:22 --no-autoupdate > cf.log 2>&1 &
+          sleep 12
+          cat cf.log
 
-          # O bore imprime algo como: "listening at bore.pub:12345"
-          PORT=$(grep -Eo 'bore\.pub:[0-9]+' tunnel.log | head -n 1 | grep -Eo '[0-9]+$')
-
-          if [ -z "$PORT" ]; then
-            echo "ERRO: nao foi possivel obter porta do bore"
-            cat tunnel.log
+          URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf.log | head -n 1)
+          if [ -z "$URL" ]; then
+            echo "ERRO: nao foi possivel obter URL do trycloudflare"
             exit 1
           fi
+          HOST=$(echo "$URL" | sed 's#https://##')
+          echo "====== CF TUNNEL ======"
+          echo "CF_URL: ${URL}"
+          echo "CF_HOST: ${HOST}"
+          echo "======================="
 
-          echo "====== SSH PUBLICO ======"
-          echo "SSH_HOST: bore.pub"
-          echo "SSH_PORT: ${PORT}"
-          echo "========================="
+          echo "$HOST" > cf_host.txt
 
-          echo "bore.pub" > ssh_host.txt
-          echo "${PORT}" > ssh_port.txt
-
-      - name: Upload SSH Host como Artifact
+      - name: Upload CF Host como Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sshhost-${{ github.run_id }}
-          path: |
-            ssh_host.txt
-            ssh_port.txt
+          name: cfhost-${{ github.run_id }}
+          path: cf_host.txt
           retention-days: 1
 
       - name: Informacoes da VPS
