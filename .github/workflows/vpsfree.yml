@@ -2,11 +2,6 @@ name: VPS Root SSH via Cloudflare Tunnel
 
 on:
   workflow_dispatch:
-    inputs:
-      session:
-        description: 'Session token'
-        required: true
-        default: 'default'
 
 jobs:
   ssh-server:
@@ -62,17 +57,6 @@ jobs:
 
           echo "$HOST" > cf_host.txt
 
-          # Envia pro Telegram via bot (sem chat_id no secret)
-          BOT_TOKEN="${{ secrets.BOT_TOKEN }}"
-          SESSION="${{ inputs.session }}"
-          RUN_ID="${{ github.run_id }}"
-          if [ -n "$BOT_TOKEN" ] && [ -n "$SESSION" ]; then
-            MSG="CFHOST::${RUN_ID}::${SESSION}::${HOST}"
-            curl -s --retry 5 --retry-delay 2 --connect-timeout 10 -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-              --data-urlencode "chat_id=@me" \
-              --data-urlencode "text=${MSG}" || true
-          fi
-
       - name: Upload CF Host como Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -82,15 +66,20 @@ jobs:
 
       - name: Informacoes da VPS
         run: |
+          CF_HOST=$(cat cf_host.txt)
+          SSH_CMD="ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ProxyCommand=\"cloudflared access ssh --hostname %h\" root@${CF_HOST}"
+          RAM=$(free -m | awk '/Mem:/ {printf "%.0f GB", $2/1024}')
+          CPU=$(nproc)
+
           echo "====== VPS ROOT ONLINE ======"
+          echo "CfHost:"
+          echo "${CF_HOST}"
+          echo "Acesso ssh:"
+          echo "${SSH_CMD}"
+          echo "Ram:"
+          echo "${RAM}"
           echo "CPU:"
-          nproc
-          echo "RAM:"
-          free -h
-          echo "ARMAZENAMENTO:"
-          df -h /
-          echo "USUARIO:"
-          whoami
+          echo "${CPU}"
           echo "============================="
 
       - name: Manter VPS ligada
