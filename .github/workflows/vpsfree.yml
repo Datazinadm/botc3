@@ -1,4 +1,4 @@
-name: VPS Root SSH via Cloudflare Tunnel
+name: VPS Root SSH Publica
 
 on:
   workflow_dispatch:
@@ -16,8 +16,6 @@ jobs:
           echo "root:${VPS_PASSWORD}" | sudo chpasswd
 
           sudo mkdir -p /etc/ssh/sshd_config.d
-
-          # 01- tem prioridade sobre o 50-cloud-init.conf do Ubuntu
           sudo tee /etc/ssh/sshd_config.d/01-root.conf <<EOF
           PermitRootLogin yes
           PasswordAuthentication yes
@@ -25,10 +23,8 @@ jobs:
           UsePAM no
           EOF
 
-          # Garante também no sshd_config principal
           sudo sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
           sudo sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
-
           sudo systemctl restart ssh
 
           echo "=== CONFIG SSH ==="
@@ -37,56 +33,41 @@ jobs:
         env:
           VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
 
-      - name: Instalar cloudflared
+      - name: Expor SSH publicamente com localhost.run
         run: |
-          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
-          chmod +x cloudflared
+          nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -R 0:localhost:22 nokey@localhost.run > tunnel.log 2>&1 &
+          sleep 15
+          cat tunnel.log
 
-      - name: Subir Cloudflare Quick Tunnel (SSH direto)
-        run: |
-          nohup ./cloudflared tunnel --url ssh://127.0.0.1:22 --no-autoupdate > cf.log 2>&1 &
-          sleep 12
-          cat cf.log
+          # Pega o endereço no formato xxx.lhr.life (e porta se houver)
+          LINE=$(grep -Eo 'tcp://[^ ]+|[a-zA-Z0-9-]+\.lhr\.life(:[0-9]+)?' tunnel.log | head -n 1)
+          HOST=$(echo "$LINE" | sed -E 's#tcp://##' | cut -d: -f1)
+          PORT=$(echo "$LINE" | grep -Eo ':[0-9]+$' | tr -d ':')
 
-          URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf.log | head -n 1)
-          if [ -z "$URL" ]; then
-            echo "ERRO: nao foi possivel obter URL do trycloudflare"
+          if [ -z "$HOST" ]; then
+            echo "ERRO: nao foi possivel obter host do localhost.run"
+            cat tunnel.log
             exit 1
           fi
-          HOST=$(echo "$URL" | sed 's#https://##')
-          echo "====== CF TUNNEL ======"
-          echo "CF_URL: ${URL}"
-          echo "CF_HOST: ${HOST}"
-          echo "======================="
+          PORT=${PORT:-22}
 
-          echo "$HOST" > cf_host.txt
+          echo "====== SSH PUBLICO ======"
+          echo "SSH_HOST: ${HOST}"
+          echo "SSH_PORT: ${PORT}"
+          echo "========================="
 
-          # Publica no Gist (cria automaticamente se GIST_ID vazio)
-          GIST_TOKEN="${{ secrets.GIST_TOKEN }}"
-          GIST_ID="${{ secrets.GIST_ID }}"
-          RUN_ID="${{ github.run_id }}"
+          echo "${HOST}" > ssh_host.txt
+          echo "${PORT}" > ssh_port.txt
 
-          if [ -z "$GIST_TOKEN" ]; then
-            echo "⚠️ GIST_TOKEN não configurado. Pulando Gist."
-            exit 0
-          fi
-
-          if [ -z "$GIST_ID" ]; then
-            echo "Criando novo Gist..."
-            RESP=$(curl -s -X POST "https://api.github.com/gists" \
-              -H "Authorization: Bearer ${GIST_TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              -d "{\"description\":\"VPS CF Hosts\",\"public\":false,\"files\":{\"${RUN_ID}.txt\":{\"content\":\"${HOST}\"}}}")
-            NEW_ID=$(echo "$RESP" | grep -Eo '"id": *"[a-f0-9]+"' | head -n 1 | grep -Eo '[a-f0-9]{20,}')
-            echo "Gist criado: ${NEW_ID}"
-            echo "⚠️ Salve este ID no secret GIST_ID: ${NEW_ID}"
-          else
-            curl -s -X PATCH "https://api.github.com/gists/${GIST_ID}" \
-              -H "Authorization: Bearer ${GIST_TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              -d "{\"files\":{\"${RUN_ID}.txt\":{\"content\":\"${HOST}\"}}}" > /dev/null
-            echo "Gist atualizado: ${RUN_ID}.txt = ${HOST}"
-          fi
+      - name: Upload SSH Host como Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sshhost-${{ github.run_id }}
+          path: |
+            ssh_host.txt
+            ssh_port.txt
+          retention-days: 1
 
       - name: Informacoes da VPS
         run: |
