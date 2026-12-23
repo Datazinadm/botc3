@@ -34,14 +34,16 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
 
-      - name: Instalar e conectar frpc
+      - name: Instalar e conectar frpc (opcional)
         run: |
-          set -e
+          FRP_SERVER="${{ secrets.FRP_SERVER }}"
+          FRP_PORT="${{ secrets.FRP_SERVER_PORT }}"
+          FRP_TOKEN="${{ secrets.FRP_TOKEN }}"
 
-          # Valida secrets obrigatórios
-          if [ -z "${{ secrets.FRP_SERVER }}" ] || [ -z "${{ secrets.FRP_SERVER_PORT }}" ] || [ -z "${{ secrets.FRP_TOKEN }}" ]; then
-            echo "ERRO: Secrets FRP_SERVER, FRP_SERVER_PORT ou FRP_TOKEN não configurados no GitHub!"
-            exit 1
+          if [ -z "$FRP_SERVER" ] || [ -z "$FRP_PORT" ] || [ -z "$FRP_TOKEN" ]; then
+            echo "⚠️ FRP não configurado (secrets ausentes). Pulando frpc."
+            echo "FRP_SKIP=1" >> $GITHUB_ENV
+            exit 0
           fi
 
           FRP_VERSION="0.61.1"
@@ -52,11 +54,10 @@ jobs:
 
           REMOTE_PORT=$((6000 + (${{ github.run_id }} % 500)))
 
-          # Gera o frpc.toml sem indentação de YAML e usando aspas duplas (TOML válido)
-          printf 'serverAddr = "%s"\n' "${{ secrets.FRP_SERVER }}" > frpc.toml
-          printf 'serverPort = %s\n' "${{ secrets.FRP_SERVER_PORT }}" >> frpc.toml
+          printf 'serverAddr = "%s"\n' "$FRP_SERVER" > frpc.toml
+          printf 'serverPort = %s\n' "$FRP_PORT" >> frpc.toml
           printf 'auth.method = "token"\n' >> frpc.toml
-          printf 'auth.token = "%s"\n\n' "${{ secrets.FRP_TOKEN }}" >> frpc.toml
+          printf 'auth.token = "%s"\n\n' "$FRP_TOKEN" >> frpc.toml
           printf '[[proxies]]\n' >> frpc.toml
           printf 'name = "ssh-%s"\n' "${{ github.run_id }}" >> frpc.toml
           printf 'type = "tcp"\n' >> frpc.toml
@@ -64,27 +65,26 @@ jobs:
           printf 'localPort = 22\n' >> frpc.toml
           printf 'remotePort = %s\n' "${REMOTE_PORT}" >> frpc.toml
 
-          echo "=== CONTEUDO frpc.toml ==="
+          echo "=== frpc.toml ==="
           cat frpc.toml
-          echo "=========================="
+          echo "================"
 
           nohup ./frpc -c frpc.toml > frpc.log 2>&1 &
           sleep 5
 
-          echo "=== LOG frpc ==="
+          echo "=== frpc.log ==="
           cat frpc.log
           echo "==============="
 
-          # Verifica se o frpc continuou rodando
-          if ! pgrep -f "./frpc -c frpc.toml" > /dev/null; then
-            echo "ERRO: frpc morreu ao iniciar. Veja o log acima."
-            exit 1
+          if pgrep -f "./frpc -c frpc.toml" > /dev/null; then
+            echo "====== FRP CONECTADO ======"
+            echo "FRP_SERVER: ${FRP_SERVER}"
+            echo "SSH_PORT: ${REMOTE_PORT}"
+            echo "==========================="
+          else
+            echo "⚠️ frpc morreu. Continuando só com Tailscale."
+            echo "FRP_SKIP=1" >> $GITHUB_ENV
           fi
-
-          echo "====== FRP CONECTADO ======"
-          echo "FRP_SERVER: ${{ secrets.FRP_SERVER }}"
-          echo "SSH_PORT: ${REMOTE_PORT}"
-          echo "==========================="
 
       - name: Informações da VPS
         run: |
