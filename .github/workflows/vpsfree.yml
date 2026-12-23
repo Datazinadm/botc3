@@ -1,5 +1,4 @@
-
-name: VPS Root SSH via Tailscale
+name: VPS Root SSH via Cloudflare Tunnel
 
 on:
   workflow_dispatch:
@@ -14,45 +13,80 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y openssh-server
-
           echo "root:${VPS_PASSWORD}" | sudo chpasswd
-
           sudo mkdir -p /etc/ssh/sshd_config.d
-
           sudo tee /etc/ssh/sshd_config.d/99-root.conf <<EOF
           PermitRootLogin yes
           PasswordAuthentication yes
           PubkeyAuthentication yes
           EOF
-
           sudo systemctl restart ssh
-
         env:
           VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
 
-      - name: Conectar ao Tailscale
-        uses: tailscale/github-action@v4
-        with:
-          authkey: ${{ secrets.TS_AUTHKEY }}
+      - name: Instalar cloudflared e proxy TCP->HTTP
+        run: |
+          # Baixa cloudflared oficial
+          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
+          chmod +x cloudflared
 
-      - name: Informações da VPS
+          # Cria proxy local que aceita HTTP CONNECT e fala TCP com localhost:22
+          cat > proxy.js <<'EOF'
+          const http = require('http');
+          const net = require('net');
+          const server = http.createServer((req, res) => {
+            res.writeHead(404); res.end('proxy ssh');
+          });
+          server.on('connect', (req, clientSocket, head) => {
+            const srv = net.connect(22, '127.0.0.1', () => {
+              clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+              if (head && head.length) srv.write(head);
+              srv.pipe(clientSocket);
+              clientSocket.pipe(srv);
+            });
+            srv.on('error', () => clientSocket.destroy());
+            clientSocket.on('error', () => srv.destroy());
+          });
+          server.listen(2222, '127.0.0.1', () => console.log('proxy on 2222'));
+          EOF
+
+          nohup node proxy.js > proxy.log 2>&1 &
+          sleep 2
+          cat proxy.log
+
+      - name: Subir Cloudflare Quick Tunnel
+        run: |
+          nohup ./cloudflared tunnel --url http://127.0.0.1:2222 --no-autoupdate > cf.log 2>&1 &
+          sleep 12
+          cat cf.log
+
+          URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf.log | head -n 1)
+          if [ -z "$URL" ]; then
+            echo "ERRO: nao foi possivel obter URL do trycloudflare"
+            exit 1
+          fi
+          HOST=$(echo "$URL" | sed 's#https://##')
+          echo "====== CF TUNNEL ======"
+          echo "CF_URL: ${URL}"
+          echo "CF_HOST: ${HOST}"
+          echo "======================="
+
+          # Guarda pro bot ler depois
+          echo "$HOST" > cf_host.txt
+
+      - name: Informacoes da VPS
         run: |
           echo "====== VPS ROOT ONLINE ======"
-          echo "IP:"
-          tailscale ip -4
-
+          echo "IP TAILSCALE:"
+          tailscale ip -4 || true
           echo "CPU:"
           nproc
-
           echo "RAM:"
           free -h
-
           echo "ARMAZENAMENTO:"
           df -h /
-
           echo "USUARIO:"
           whoami
-
           echo "============================="
 
       - name: Manter VPS ligada
