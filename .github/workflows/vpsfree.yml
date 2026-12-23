@@ -36,29 +36,50 @@ jobs:
 
       - name: Instalar e conectar frpc
         run: |
+          set -e
+
+          # Valida secrets obrigatórios
+          if [ -z "${{ secrets.FRP_SERVER }}" ] || [ -z "${{ secrets.FRP_SERVER_PORT }}" ] || [ -z "${{ secrets.FRP_TOKEN }}" ]; then
+            echo "ERRO: Secrets FRP_SERVER, FRP_SERVER_PORT ou FRP_TOKEN não configurados no GitHub!"
+            exit 1
+          fi
+
           FRP_VERSION="0.61.1"
           wget -q "https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}/frp_${FRP_VERSION}_linux_amd64.tar.gz"
           tar xzf "frp_${FRP_VERSION}_linux_amd64.tar.gz"
           mv "frp_${FRP_VERSION}_linux_amd64/frpc" ./frpc
+          chmod +x ./frpc
 
           REMOTE_PORT=$((6000 + (${{ github.run_id }} % 500)))
 
-          cat > frpc.toml <<EOF
-          serverAddr = "${{ secrets.FRP_SERVER }}"
-          serverPort = ${{ secrets.FRP_SERVER_PORT }}
-          auth.token = "${{ secrets.FRP_TOKEN }}"
+          # Gera o frpc.toml sem indentação de YAML e usando aspas duplas (TOML válido)
+          printf 'serverAddr = "%s"\n' "${{ secrets.FRP_SERVER }}" > frpc.toml
+          printf 'serverPort = %s\n' "${{ secrets.FRP_SERVER_PORT }}" >> frpc.toml
+          printf 'auth.method = "token"\n' >> frpc.toml
+          printf 'auth.token = "%s"\n\n' "${{ secrets.FRP_TOKEN }}" >> frpc.toml
+          printf '[[proxies]]\n' >> frpc.toml
+          printf 'name = "ssh-%s"\n' "${{ github.run_id }}" >> frpc.toml
+          printf 'type = "tcp"\n' >> frpc.toml
+          printf 'localIP = "127.0.0.1"\n' >> frpc.toml
+          printf 'localPort = 22\n' >> frpc.toml
+          printf 'remotePort = %s\n' "${REMOTE_PORT}" >> frpc.toml
 
-          [[proxies]]
-          name = "ssh-${{ github.run_id }}"
-          type = "tcp"
-          localIP = "127.0.0.1"
-          localPort = 22
-          remotePort = ${REMOTE_PORT}
-          EOF
+          echo "=== CONTEUDO frpc.toml ==="
+          cat frpc.toml
+          echo "=========================="
 
           nohup ./frpc -c frpc.toml > frpc.log 2>&1 &
           sleep 5
+
+          echo "=== LOG frpc ==="
           cat frpc.log
+          echo "==============="
+
+          # Verifica se o frpc continuou rodando
+          if ! pgrep -f "./frpc -c frpc.toml" > /dev/null; then
+            echo "ERRO: frpc morreu ao iniciar. Veja o log acima."
+            exit 1
+          fi
 
           echo "====== FRP CONECTADO ======"
           echo "FRP_SERVER: ${{ secrets.FRP_SERVER }}"
