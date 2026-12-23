@@ -26,11 +26,9 @@ jobs:
 
       - name: Instalar cloudflared e proxy TCP->HTTP
         run: |
-          # Baixa cloudflared oficial
           wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
           chmod +x cloudflared
 
-          # Cria proxy local que aceita HTTP CONNECT e fala TCP com localhost:22
           cat > proxy.js <<'EOF'
           const http = require('http');
           const net = require('net');
@@ -71,14 +69,18 @@ jobs:
           echo "CF_HOST: ${HOST}"
           echo "======================="
 
-          # Guarda pro bot ler depois
           echo "$HOST" > cf_host.txt
+
+      - name: Upload CF Host como Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cfhost-${{ github.run_id }}
+          path: cf_host.txt
+          retention-days: 1
 
       - name: Informacoes da VPS
         run: |
           echo "====== VPS ROOT ONLINE ======"
-          echo "IP TAILSCALE:"
-          tailscale ip -4 || true
           echo "CPU:"
           nproc
           echo "RAM:"
