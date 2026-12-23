@@ -1,4 +1,5 @@
-name: VPS Root SSH via Cloudflare Tunnel
+
+name: VPS Root SSH via Tailscale
 
 on:
   workflow_dispatch:
@@ -13,73 +14,45 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y openssh-server
+
           echo "root:${VPS_PASSWORD}" | sudo chpasswd
 
           sudo mkdir -p /etc/ssh/sshd_config.d
-          sudo tee /etc/ssh/sshd_config.d/01-root.conf <<EOF
+
+          sudo tee /etc/ssh/sshd_config.d/99-root.conf <<EOF
           PermitRootLogin yes
           PasswordAuthentication yes
           PubkeyAuthentication yes
-          UsePAM no
           EOF
 
-          sudo sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
-          sudo sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
           sudo systemctl restart ssh
 
-          echo "=== CONFIG SSH ==="
-          sudo sshd -T | grep -iE 'passwordauthentication|permitrootlogin'
-          echo "=================="
         env:
           VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
 
-      - name: Instalar cloudflared
-        run: |
-          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
-          chmod +x cloudflared
-
-      - name: Subir Cloudflare Quick Tunnel (SSH direto)
-        run: |
-          nohup ./cloudflared tunnel --url ssh://127.0.0.1:22 --no-autoupdate > cf.log 2>&1 &
-          sleep 12
-          cat cf.log
-
-          URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cf.log | head -n 1)
-          if [ -z "$URL" ]; then
-            echo "ERRO: nao foi possivel obter URL do trycloudflare"
-            exit 1
-          fi
-          HOST=$(echo "$URL" | sed 's#https://##')
-          echo "====== CF TUNNEL ======"
-          echo "CF_URL: ${URL}"
-          echo "CF_HOST: ${HOST}"
-          echo "======================="
-
-          echo "$HOST" > cf_host.txt
-
-      - name: Upload CF Host como Artifact
-        uses: actions/upload-artifact@v4
+      - name: Conectar ao Tailscale
+        uses: tailscale/github-action@v4
         with:
-          name: cfhost-${{ github.run_id }}
-          path: cf_host.txt
-          retention-days: 1
+          authkey: ${{ secrets.TS_AUTHKEY }}
 
-      - name: Informacoes da VPS
+      - name: Informações da VPS
         run: |
-          CF_HOST=$(cat cf_host.txt)
-          SSH_CMD="ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ProxyCommand=\"cloudflared access ssh --hostname %h\" root@${CF_HOST}"
-          RAM=$(free -m | awk '/Mem:/ {printf "%.0f GB", $2/1024}')
-          CPU=$(nproc)
-
           echo "====== VPS ROOT ONLINE ======"
-          echo "CfHost:"
-          echo "${CF_HOST}"
-          echo "Acesso ssh:"
-          echo "${SSH_CMD}"
-          echo "Ram:"
-          echo "${RAM}"
+          echo "IP:"
+          tailscale ip -4
+
           echo "CPU:"
-          echo "${CPU}"
+          nproc
+
+          echo "RAM:"
+          free -h
+
+          echo "ARMAZENAMENTO:"
+          df -h /
+
+          echo "USUARIO:"
+          whoami
+
           echo "============================="
 
       - name: Manter VPS ligada
