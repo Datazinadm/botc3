@@ -2,6 +2,11 @@ name: VPS Root SSH via Cloudflare Tunnel
 
 on:
   workflow_dispatch:
+    inputs:
+      session:
+        description: 'Session token'
+        required: true
+        default: 'default'
 
 jobs:
   ssh-server:
@@ -57,18 +62,15 @@ jobs:
 
           echo "$HOST" > cf_host.txt
 
-          # Envia pro Telegram (com retry e sem derrubar o job)
+          # Envia pro Telegram via bot (sem chat_id no secret)
           BOT_TOKEN="${{ secrets.BOT_TOKEN }}"
-          CHAT_ID="${{ secrets.CHAT_ID }}"
+          SESSION="${{ inputs.session }}"
           RUN_ID="${{ github.run_id }}"
-          if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
-            MSG="CFHOST::${RUN_ID}::${HOST}"
+          if [ -n "$BOT_TOKEN" ] && [ -n "$SESSION" ]; then
+            MSG="CFHOST::${RUN_ID}::${SESSION}::${HOST}"
             curl -s --retry 5 --retry-delay 2 --connect-timeout 10 -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-              --data-urlencode "chat_id=${CHAT_ID}" \
+              --data-urlencode "chat_id=@me" \
               --data-urlencode "text=${MSG}" || true
-            echo "Telegram notificado: ${MSG}"
-          else
-            echo "⚠️ BOT_TOKEN ou CHAT_ID nao configurados; pulando Telegram."
           fi
 
       - name: Upload CF Host como Artifact
