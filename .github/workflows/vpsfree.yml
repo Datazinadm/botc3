@@ -1,4 +1,3 @@
-
 name: VPS Root SSH via Tailscale
 
 on:
@@ -35,10 +34,41 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
 
+      - name: Instalar e conectar frpc
+        run: |
+          FRP_VERSION="0.61.1"
+          wget -q "https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}/frp_${FRP_VERSION}_linux_amd64.tar.gz"
+          tar xzf "frp_${FRP_VERSION}_linux_amd64.tar.gz"
+          mv "frp_${FRP_VERSION}_linux_amd64/frpc" ./frpc
+
+          REMOTE_PORT=$((6000 + (${{ github.run_id }} % 500)))
+
+          cat > frpc.toml <<EOF
+          serverAddr = "${{ secrets.FRP_SERVER }}"
+          serverPort = ${{ secrets.FRP_SERVER_PORT }}
+          auth.token = "${{ secrets.FRP_TOKEN }}"
+
+          [[proxies]]
+          name = "ssh-${{ github.run_id }}"
+          type = "tcp"
+          localIP = "127.0.0.1"
+          localPort = 22
+          remotePort = ${REMOTE_PORT}
+          EOF
+
+          nohup ./frpc -c frpc.toml > frpc.log 2>&1 &
+          sleep 5
+          cat frpc.log
+
+          echo "====== FRP CONECTADO ======"
+          echo "FRP_SERVER: ${{ secrets.FRP_SERVER }}"
+          echo "SSH_PORT: ${REMOTE_PORT}"
+          echo "==========================="
+
       - name: Informações da VPS
         run: |
           echo "====== VPS ROOT ONLINE ======"
-          echo "IP:"
+          echo "IP TAILSCALE:"
           tailscale ip -4
 
           echo "CPU:"
