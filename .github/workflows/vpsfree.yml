@@ -1,3 +1,4 @@
+
 name: VPS Root SSH via Tailscale
 
 on:
@@ -34,62 +35,10 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
 
-      - name: Instalar e conectar frpc (opcional)
-        run: |
-          FRP_SERVER="${{ secrets.FRP_SERVER }}"
-          FRP_PORT="${{ secrets.FRP_SERVER_PORT }}"
-          FRP_TOKEN="${{ secrets.FRP_TOKEN }}"
-
-          if [ -z "$FRP_SERVER" ] || [ -z "$FRP_PORT" ] || [ -z "$FRP_TOKEN" ]; then
-            echo "⚠️ FRP não configurado (secrets ausentes). Pulando frpc."
-            echo "FRP_SKIP=1" >> $GITHUB_ENV
-            exit 0
-          fi
-
-          FRP_VERSION="0.61.1"
-          wget -q "https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}/frp_${FRP_VERSION}_linux_amd64.tar.gz"
-          tar xzf "frp_${FRP_VERSION}_linux_amd64.tar.gz"
-          mv "frp_${FRP_VERSION}_linux_amd64/frpc" ./frpc
-          chmod +x ./frpc
-
-          REMOTE_PORT=$((6000 + (${{ github.run_id }} % 500)))
-
-          printf 'serverAddr = "%s"\n' "$FRP_SERVER" > frpc.toml
-          printf 'serverPort = %s\n' "$FRP_PORT" >> frpc.toml
-          printf 'auth.method = "token"\n' >> frpc.toml
-          printf 'auth.token = "%s"\n\n' "$FRP_TOKEN" >> frpc.toml
-          printf '[[proxies]]\n' >> frpc.toml
-          printf 'name = "ssh-%s"\n' "${{ github.run_id }}" >> frpc.toml
-          printf 'type = "tcp"\n' >> frpc.toml
-          printf 'localIP = "127.0.0.1"\n' >> frpc.toml
-          printf 'localPort = 22\n' >> frpc.toml
-          printf 'remotePort = %s\n' "${REMOTE_PORT}" >> frpc.toml
-
-          echo "=== frpc.toml ==="
-          cat frpc.toml
-          echo "================"
-
-          nohup ./frpc -c frpc.toml > frpc.log 2>&1 &
-          sleep 5
-
-          echo "=== frpc.log ==="
-          cat frpc.log
-          echo "==============="
-
-          if pgrep -f "./frpc -c frpc.toml" > /dev/null; then
-            echo "====== FRP CONECTADO ======"
-            echo "FRP_SERVER: ${FRP_SERVER}"
-            echo "SSH_PORT: ${REMOTE_PORT}"
-            echo "==========================="
-          else
-            echo "⚠️ frpc morreu. Continuando só com Tailscale."
-            echo "FRP_SKIP=1" >> $GITHUB_ENV
-          fi
-
       - name: Informações da VPS
         run: |
           echo "====== VPS ROOT ONLINE ======"
-          echo "IP TAILSCALE:"
+          echo "IP:"
           tailscale ip -4
 
           echo "CPU:"
