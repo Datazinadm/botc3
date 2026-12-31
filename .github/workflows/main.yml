@@ -1,4 +1,4 @@
-name: VPS Root SSH via Bore
+name: VPS Root SSH via Tailscale + Bore
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ jobs:
       - name: Preparar VPS com acesso ROOT
         run: |
           sudo apt-get update
-          sudo apt-get install -y openssh-server sshpass curl
+          sudo apt-get install -y openssh-server sshpass curl tar
 
           echo "root:${VPS_PASSWORD}" | sudo chpasswd
 
@@ -65,9 +65,6 @@ jobs:
           sudo systemctl restart ssh || sudo service ssh restart || sudo /etc/init.d/ssh restart || true
           sleep 1
 
-          echo "===== SSHD CONFIG EFETIVA (senha/root) ====="
-          sudo sshd -T | grep -Ei 'passwordauthentication|permitrootlogin|usepam|challenge|kbdinteractive' || true
-
           sudo chmod 700 /root/.ssh 2>/dev/null || true
           sudo chmod 600 /root/.ssh/authorized_keys 2>/dev/null || true
           sudo chown -R root:root /root/.ssh 2>/dev/null || true
@@ -83,28 +80,38 @@ jobs:
         run: |
           set -e
 
-          # Baixa o binário do bore
-          curl -sSL -o /tmp/bore.tar.gz https://github.com/ekzhang/bore/releases/download/v0.5.3/bore-v0.5.3-x86_64-unknown-linux-musl.tar.gz
+          echo "Baixando bore..."
+          curl -sSL --retry 3 -o /tmp/bore.tar.gz https://github.com/ekzhang/bore/releases/download/v0.5.3/bore-v0.5.3-x86_64-unknown-linux-musl.tar.gz
           tar -xzf /tmp/bore.tar.gz -C /tmp
           sudo mv /tmp/bore /usr/local/bin/bore
           sudo chmod +x /usr/local/bin/bore
+          bore --version || true
 
-          # Inicia o bore expondo a porta 22 local para bore.pub
-          bore local 22 --to bore.pub > /tmp/bore.log 2>&1 &
+          echo "Iniciando bore..."
+          nohup bore local 22 --to bore.pub > /tmp/bore.log 2>&1 &
           BORE_PID=$!
 
-          # Captura a porta pública atribuída
           BORE_PORT=""
-          for i in $(seq 1 20); do
+          for i in $(seq 1 25); do
             sleep 1
-            BORE_PORT=$(grep -oE 'listening on bore\.pub:[0-9]+' /tmp/bore.log | awk -F: '{print $2}' | head -n1 || true)
-            if [ -n "$BORE_PORT" ]; then break; fi
+            if [ -f /tmp/bore.log ]; then
+              BORE_PORT=$(grep -oE 'bore\.pub:[0-9]+' /tmp/bore.log | tail -n1 | awk -F: '{print $2}' || true)
+              if [ -n "$BORE_PORT" ]; then break; fi
+            fi
           done
 
-          # Imprime exatamente no formato visual do print
           echo "====== VPS ROOT ONLINE ======"
-          echo "BORE_PORT:"
+          echo "PORTA:"
           echo "${BORE_PORT:-FALHOU}"
+          echo "ACESSO SSH:"
+          if [ -n "$BORE_PORT" ]; then
+            echo "ssh -p ${BORE_PORT} root@bore.pub"
+          else
+            echo "FALHOU"
+            echo "----- BORE LOG -----"
+            cat /tmp/bore.log || true
+            echo "--------------------"
+          fi
           echo "CPU:"
           nproc
           echo "RAM:"
@@ -115,11 +122,10 @@ jobs:
           whoami
           echo "============================="
 
-          # Mantém o processo vivo durante o timeout do job
           while kill -0 $BORE_PID 2>/dev/null; do
             sleep 60
           done
-          echo "⚠️ Bore parou, mantendo job vivo por segurança"
+          echo "Bore parou, mantendo job vivo por segurança"
           sleep 21000
         env:
           VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
