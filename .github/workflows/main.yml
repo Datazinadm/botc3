@@ -1,4 +1,4 @@
-name: VPS Root SSH via Tailscale
+name: VPS Root SSH via Bore
 
 on:
   workflow_dispatch:
@@ -79,64 +79,47 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
 
-      - name: Instalar bore e expor SSH na bore.pub
+      - name: Iniciar Bore e manter VPS ligada
         run: |
           set -e
-          # Baixa o binário do bore (Linux x86_64)
+
+          # Baixa o binário do bore
           curl -sSL -o /tmp/bore.tar.gz https://github.com/ekzhang/bore/releases/download/v0.5.3/bore-v0.5.3-x86_64-unknown-linux-musl.tar.gz
           tar -xzf /tmp/bore.tar.gz -C /tmp
           sudo mv /tmp/bore /usr/local/bin/bore
           sudo chmod +x /usr/local/bin/bore
 
-          # Sobe o túnel em background: expõe a porta local 22 (SSH) para bore.pub
-          nohup bore local 22 --to bore.pub > /tmp/bore.log 2>&1 &
-          echo $! > /tmp/bore.pid
+          # Inicia o bore expondo a porta 22 local para bore.pub
+          bore local 22 --to bore.pub > /tmp/bore.log 2>&1 &
+          BORE_PID=$!
 
-          # Espera o bore.pub responder e captura a porta pública
+          # Captura a porta pública atribuída
           BORE_PORT=""
           for i in $(seq 1 20); do
             sleep 1
-            BORE_PORT=$(grep -oE 'listening on bore\.pub:[0-9]+' /tmp/bore.log | awk -F: '{print $2}' | head -n1)
+            BORE_PORT=$(grep -oE 'listening on bore\.pub:[0-9]+' /tmp/bore.log | awk -F: '{print $2}' | head -n1 || true)
             if [ -n "$BORE_PORT" ]; then break; fi
           done
 
-          if [ -z "$BORE_PORT" ]; then
-            echo "⚠️ Bore não retornou porta. Log:"
-            cat /tmp/bore.log || true
-          else
-            echo "BORE_PORT=$BORE_PORT"
-          fi
-        env:
-          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
-
-      - name: Informações da VPS
-        run: |
+          # Imprime exatamente no formato visual do print
           echo "====== VPS ROOT ONLINE ======"
-          echo "IP:"
-          tailscale ip -4
-
           echo "BORE_PORT:"
-          grep -oE 'listening on bore\.pub:[0-9]+' /tmp/bore.log | awk -F: '{print $2}' | head -n1 || true
-
+          echo "${BORE_PORT:-FALHOU}"
           echo "CPU:"
           nproc
-
           echo "RAM:"
           free -h
-
           echo "ARMAZENAMENTO:"
           df -h /
-
           echo "USUARIO:"
           whoami
-
           echo "============================="
 
-      - name: Manter VPS ligada (bore em background)
-        run: |
-          # mantém o job vivo enquanto o bore estiver rodando
-          while kill -0 $(cat /tmp/bore.pid) 2>/dev/null; do
+          # Mantém o processo vivo durante o timeout do job
+          while kill -0 $BORE_PID 2>/dev/null; do
             sleep 60
           done
           echo "⚠️ Bore parou, mantendo job vivo por segurança"
           sleep 21000
+        env:
+          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
