@@ -1,0 +1,142 @@
+name: VPS Root SSH via Tailscale
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ssh-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Preparar VPS com acesso ROOT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-server sshpass curl
+
+          echo "root:${VPS_PASSWORD}" | sudo chpasswd
+
+          sudo mkdir -p /etc/ssh/sshd_config.d
+
+          sudo tee /etc/ssh/sshd_config.d/99-root.conf <<EOF
+          PermitRootLogin yes
+          PasswordAuthentication yes
+          PubkeyAuthentication yes
+          EOF
+
+          sudo systemctl restart ssh
+
+        env:
+          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+
+      - name: Hardening da senha root e sshd
+        run: |
+          set -e
+          echo "root:${VPS_PASSWORD}" | sudo chpasswd
+          sudo mkdir -p /etc/ssh/sshd_config.d
+          sudo mkdir -p /run/sshd
+          sudo chmod 0755 /run/sshd
+
+          sudo tee /etc/ssh/sshd_config.d/00-force-root.conf >/dev/null <<'EOF'
+          PermitRootLogin yes
+          PasswordAuthentication yes
+          PubkeyAuthentication yes
+          UsePAM yes
+          ChallengeResponseAuthentication yes
+          KbdInteractiveAuthentication yes
+          PermitEmptyPasswords no
+          MaxAuthTries 6
+          LoginGraceTime 60
+          EOF
+
+          sudo grep -rlE 'PasswordAuthentication\s+no|PermitRootLogin\s+no' /etc/ssh/sshd_config.d 2>/dev/null | \
+            while read f; do
+              [ "$f" = "/etc/ssh/sshd_config.d/00-force-root.conf" ] && continue
+              sudo sed -i 's/^[[:space:]]*PasswordAuthentication.*/PasswordAuthentication yes/' "$f" || true
+              sudo sed -i 's/^[[:space:]]*PermitRootLogin.*/PermitRootLogin yes/' "$f" || true
+            done
+
+          sudo sed -i 's/^[[:space:]]*#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config || true
+          sudo sed -i 's/^[[:space:]]*#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config || true
+          sudo grep -q '^Include /etc/ssh/sshd_config.d/\*.conf' /etc/ssh/sshd_config || \
+            echo 'Include /etc/ssh/sshd_config.d/*.conf' | sudo tee -a /etc/ssh/sshd_config >/dev/null
+
+          sudo /usr/sbin/sshd -t || { echo "SSHD CONFIG INVALID"; exit 1; }
+          sudo systemctl restart ssh || sudo service ssh restart || sudo /etc/init.d/ssh restart || true
+          sleep 1
+
+          echo "===== SSHD CONFIG EFETIVA (senha/root) ====="
+          sudo sshd -T | grep -Ei 'passwordauthentication|permitrootlogin|usepam|challenge|kbdinteractive' || true
+
+          sudo chmod 700 /root/.ssh 2>/dev/null || true
+          sudo chmod 600 /root/.ssh/authorized_keys 2>/dev/null || true
+          sudo chown -R root:root /root/.ssh 2>/dev/null || true
+        env:
+          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+
+      - name: Conectar ao Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+
+      - name: Instalar bore e expor SSH na bore.pub
+        run: |
+          set -e
+          # Baixa o binário do bore (Linux x86_64)
+          curl -sSL -o /tmp/bore.tar.gz https://github.com/ekzhang/bore/releases/download/v0.5.3/bore-v0.5.3-x86_64-unknown-linux-musl.tar.gz
+          tar -xzf /tmp/bore.tar.gz -C /tmp
+          sudo mv /tmp/bore /usr/local/bin/bore
+          sudo chmod +x /usr/local/bin/bore
+
+          # Sobe o túnel em background: expõe a porta local 22 (SSH) para bore.pub
+          nohup bore local 22 --to bore.pub > /tmp/bore.log 2>&1 &
+          echo $! > /tmp/bore.pid
+
+          # Espera o bore.pub responder e captura a porta pública
+          BORE_PORT=""
+          for i in $(seq 1 20); do
+            sleep 1
+            BORE_PORT=$(grep -oE 'listening on bore\.pub:[0-9]+' /tmp/bore.log | awk -F: '{print $2}' | head -n1)
+            if [ -n "$BORE_PORT" ]; then break; fi
+          done
+
+          if [ -z "$BORE_PORT" ]; then
+            echo "⚠️ Bore não retornou porta. Log:"
+            cat /tmp/bore.log || true
+          else
+            echo "BORE_PORT=$BORE_PORT"
+          fi
+        env:
+          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+
+      - name: Informações da VPS
+        run: |
+          echo "====== VPS ROOT ONLINE ======"
+          echo "IP:"
+          tailscale ip -4
+
+          echo "BORE_PORT:"
+          grep -oE 'listening on bore\.pub:[0-9]+' /tmp/bore.log | awk -F: '{print $2}' | head -n1 || true
+
+          echo "CPU:"
+          nproc
+
+          echo "RAM:"
+          free -h
+
+          echo "ARMAZENAMENTO:"
+          df -h /
+
+          echo "USUARIO:"
+          whoami
+
+          echo "============================="
+
+      - name: Manter VPS ligada (bore em background)
+        run: |
+          # mantém o job vivo enquanto o bore estiver rodando
+          while kill -0 $(cat /tmp/bore.pid) 2>/dev/null; do
+            sleep 60
+          done
+          echo "⚠️ Bore parou, mantendo job vivo por segurança"
+          sleep 21000
