@@ -2,11 +2,6 @@ name: VPS Root SSH via Tailscale + Bore 6H
 
 on:
   workflow_dispatch:
-    inputs:
-      bore_port:
-        description: 'Porta do Bore (vazio para gerar nova)'
-        required: false
-        default: ''
 
 jobs:
   ssh-server:
@@ -38,8 +33,7 @@ jobs:
         run: |
           set -e
           echo "root:${VPS_PASSWORD}" | sudo chpasswd
-          sudo mkdir -p /etc/ssh/sshd_config.d
-          sudo mkdir -p /run/sshd
+          sudo mkdir -p /etc/ssh/sshd_config.d /run/sshd
           sudo chmod 0755 /run/sshd
 
           sudo tee /etc/ssh/sshd_config.d/00-force-root.conf >/dev/null <<'EOF'
@@ -81,7 +75,7 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
 
-      - name: Iniciar Bore com Reconexão na Mesma Porta e Manter 6h
+      - name: Iniciar Bore com Reconexão e Manter VPS ligada
         run: |
           set -e
 
@@ -92,61 +86,45 @@ jobs:
           sudo chmod +x /usr/local/bin/bore
           bore --version || true
 
-          # Se foi passada uma porta via input, usa como preferida; senão 0 (aleatória na primeira vez)
-          PREFERRED_PORT="${{ github.event.inputs.bore_port }}"
-          BORE_PORT=""
-
-          # Função para extrair a porta do log
-          extract_port() {
-            grep -oE 'bore\.pub:[0-9]+' /tmp/bore.log 2>/dev/null | tail -n1 | awk -F: '{print $2}' || true
-          }
-
-          # Loop infinito de supervisão (keep-alive + reconexão)
+          # Inicia o supervisor em background (roda por 6h)
           (
-            ATTEMPT_PORT="$PREFERRED_PORT"
+            TARGET_PORT=""
             while true; do
-              echo "[$(date +%H:%M:%S)] Iniciando bore na porta: ${ATTEMPT_PORT:-ALEATORIA}..."
-              
-              if [ -n "$ATTEMPT_PORT" ]; then
-                bore local 22 --to bore.pub --port "$ATTEMPT_PORT" > /tmp/bore.log 2>&1 &
+              rm -f /tmp/bore.log
+              if [ -n "$TARGET_PORT" ]; then
+                echo "[$(date +%H:%M:%S)] Iniciando bore na porta $TARGET_PORT..."
+                bore local 22 --to bore.pub --port "$TARGET_PORT" > /tmp/bore.log 2>&1
               else
-                bore local 22 --to bore.pub > /tmp/bore.log 2>&1 &
-              fi
-              
-              BORE_PID=$!
-
-              # Aguarda subir e capturar a porta real
-              sleep 2
-              ACTUAL_PORT=$(extract_port)
-              if [ -n "$ACTUAL_PORT" ]; then
-                BORE_PORT="$ACTUAL_PORT"
-                # Fixa a porta para as próximas reconexões
-                ATTEMPT_PORT="$ACTUAL_PORT"
+                echo "[$(date +%H:%M:%S)] Iniciando bore em porta aleatoria..."
+                bore local 22 --to bore.pub > /tmp/bore.log 2>&1
               fi
 
-              # Monitoramento ativo (Keep-Alive)
-              while kill -0 $BORE_PID 2>/dev/null; do
-                sleep 5
-              done
-
-              echo "[$(date +%H:%M:%S)] ⚠️ Bore desconectou! Tentando reconectar na porta $ATTEMPT_PORT em 2s..."
-              sleep 2
-
-              # Se falhou 3 vezes seguidas na mesma porta, limpa para pegar nova
-              FAIL_COUNT=$(grep -c "port already in use" /tmp/bore.log 2>/dev/null || echo 0)
-              if [ "$FAIL_COUNT" -ge 2 ]; then
-                echo "[$(date +%H:%M:%S)] Porta $ATTEMPT_PORT ocupada no bore.pub, gerando nova porta..."
-                ATTEMPT_PORT=""
+              # Se conectou, guarda a porta para tentar manter
+              FOUND=$(grep -oE 'bore\.pub:[0-9]+' /tmp/bore.log 2>/dev/null | tail -n1 | awk -F: '{print $2}' || true)
+              if [ -n "$FOUND" ]; then
+                TARGET_PORT="$FOUND"
               fi
+
+              # Se o log tem "port already in use", limpa para pegar outra
+              if grep -qi "port already in use" /tmp/bore.log 2>/dev/null; then
+                echo "[$(date +%H:%M:%S)] Porta $TARGET_PORT ocupada, gerando nova..."
+                TARGET_PORT=""
+              fi
+
+              echo "[$(date +%H:%M:%S)] Bore caiu, aguardando 3s..."
+              sleep 3
             done
           ) &
           SUPERVISOR_PID=$!
 
-          # Aguarda a primeira porta ser estabelecida para exibir no log do bot
-          for i in $(seq 1 20); do
+          # Captura a porta inicial para imprimir no log do bot
+          BORE_PORT=""
+          for i in $(seq 1 25); do
             sleep 1
-            BORE_PORT=$(extract_port)
-            if [ -n "$BORE_PORT" ]; then break; fi
+            if [ -f /tmp/bore.log ]; then
+              BORE_PORT=$(grep -oE 'bore\.pub:[0-9]+' /tmp/bore.log | tail -n1 | awk -F: '{print $2}' || true)
+              if [ -n "$BORE_PORT" ]; then break; fi
+            fi
           done
 
           echo "====== VPS ROOT ONLINE ======"
@@ -171,7 +149,7 @@ jobs:
           whoami
           echo "============================="
 
-          # Mantém o job vivo durante as 6h (timeout-minutes: 360)
+          # Mantém o job vivo pelas 6h (timeout-minutes: 360)
           sleep 21000
         env:
           VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
